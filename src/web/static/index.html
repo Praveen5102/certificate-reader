@@ -164,6 +164,14 @@
                  background: var(--surface); }
   .pwbox small { color: var(--muted); font-size: 12.5px; flex-basis: 100%; }
   .fig .n.pos { color: var(--ok); } .fig .n.neg { color: var(--bad); }
+  .fig .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  tr.dimrow td { color: var(--faint); }
+  tr.totrow td { font-weight: 800; border-top: 2px solid var(--line); }
+  td.neg, .cut .neg { color: var(--bad); } td.pos, .cut .pos { color: var(--ok); }
+  .cut { display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; max-width: 520px; font-variant-numeric: tabular-nums; }
+  .cut div:nth-child(even) { text-align: right; font-weight: 700; }
+  .cut .eq { border-top: 1px solid var(--line); padding-top: 6px; font-weight: 800; }
+  .hint { font-size: 12.5px; color: var(--muted); margin: 8px 0 0; }
   .bars { display: grid; gap: 8px; }
   .bar { display: grid; grid-template-columns: minmax(120px, 34%) minmax(0, 1fr) auto; gap: 12px; align-items: center; font-size: 14px; }
   .bar .track { display: block; height: 10px; border-radius: 999px; background: var(--sunken); overflow: hidden; }
@@ -871,10 +879,53 @@ function renderStatement(data) {
   const figs = el("div", { class: "figures", role: "group", "aria-label": "Monthly summary" });
   const fig = (k, v, cls) => figs.append(el("div", { class: "fig" }, el("div", { class: "k", text: k }),
     el("div", { class: "n" + (blank(v) ? " dim" : "") + (cls ? " " + cls : ""), text: blank(v) ? "Not found" : v })));
-  fig("Avg monthly income", money(S.avg_monthly_income, cur));
-  fig("Avg monthly expenses", money(S.avg_monthly_expenses, cur));
-  fig("Avg monthly EMI", money(S.avg_monthly_emi, cur));
-  fig("Monthly surplus", money(S.avg_monthly_surplus, cur), S.avg_monthly_surplus >= 0 ? "pos" : "neg");
+  const emiNow = S.monthly_emi_obligation ?? S.avg_monthly_emi;
+  fig("Avg monthly salary / income", money(S.avg_monthly_income, cur));
+  fig(`EMIs per month${S.running_loans ? ` (${S.running_loans} loan${S.running_loans > 1 ? "s" : ""})` : ""}`, money(emiNow, cur));
+  fig("Left after EMIs", money(S.income_after_emi, cur), S.income_after_emi >= 0 ? "pos" : "neg");
+  fig("Left after EMIs + expenses", money(S.avg_monthly_surplus, cur), S.avg_monthly_surplus >= 0 ? "pos" : "neg");
+
+  // salary after cuttings: income - EMIs - expenses
+  const cut = el("div", { class: "cut" });
+  const line = (k, v, cls) => cut.append(el("div", { class: cls || "", text: k }), el("div", { class: cls || "", text: v }));
+  line("Average monthly salary / regular income", money(S.avg_monthly_income, cur) || "Not found");
+  line("− EMIs (running loans)", "− " + (money(emiNow, cur) || "0"), "neg");
+  line("= In hand after EMIs", money(S.income_after_emi, cur), "eq " + (S.income_after_emi >= 0 ? "pos" : "neg"));
+  line("− Monthly expenses (spending, bills, cash, transfers)", "− " + (money(S.avg_monthly_expenses, cur) || "0"), "neg");
+  line("= Left at month end", money(S.avg_monthly_surplus, cur), "eq " + (S.avg_monthly_surplus >= 0 ? "pos" : "neg"));
+
+  // EMIs: one row per loan
+  const loans = r.loans || [];
+  const lb = el("tbody");
+  loans.forEach(l => lb.append(el("tr", { class: l.counted ? "" : "dimrow", title: l.missed_months?.length ? "No EMI from this account in " + l.missed_months.map(monthName).join(", ") : null },
+    el("td", { text: l.lender }), el("td", { text: l.loan_type }),
+    el("td", { class: "num", text: money(l.monthly_emi, cur) }), el("td", { class: "num", text: ordinal(l.usual_day) }),
+    el("td", { class: "num", text: `${l.months_paid} month${l.months_paid > 1 ? "s" : ""}` + (l.missed_months?.length ? ` (${l.missed_months.length} missed)` : "") }),
+    el("td", { text: l.status }))));
+  if (loans.length) lb.append(el("tr", { class: "totrow" }, el("td", { text: "Total EMIs per month" }), el("td", { text: "Running loans only" }),
+    el("td", { class: "num", text: money(emiNow, cur) }), el("td"), el("td"), el("td")));
+  const loanTable = loans.length ? el("div", {}, el("div", { class: "tablewrap" }, el("table", {},
+      el("thead", {}, el("tr", {}, ...["Paid to", "Loan type", "EMI / month", "Debit day", "Paid", "Status"]
+        .map((h, i) => el("th", { class: i >= 2 && i <= 4 ? "num" : "", text: h })))), lb)),
+      el("p", { class: "hint", text: "Grey rows are not counted: one-time part-payments, stopped loans and credit card bills. Loan type comes from the lender's name; check it with the applicant." }))
+    : notesList([["info", "No EMI or loan payments found in this statement."]]);
+
+  const inc = (r.income_sources || []).slice(0, 8);
+  const ib = el("tbody");
+  inc.forEach(x => ib.append(el("tr", {}, el("td", { text: x.from }), el("td", { text: x.kind }),
+    el("td", { class: "num", text: money(x.monthly_amount, cur) }), el("td", { class: "num", text: ordinal(x.usual_day) }),
+    el("td", { class: "num", text: `${x.months} month${x.months > 1 ? "s" : ""}` }))));
+  const incTable = inc.length ? el("div", { class: "tablewrap" }, el("table", {},
+      el("thead", {}, el("tr", {}, ...["From", "Kind", "Per month", "Usual day", "Received"].map((h, i) => el("th", { class: i >= 2 ? "num" : "", text: h })))), ib))
+    : notesList([["bad", "No salary or regular monthly income found."]]);
+
+  const fx = r.fixed_payments || [];
+  const fb = el("tbody");
+  fx.slice(0, 8).forEach(x => fb.append(el("tr", {}, el("td", { text: x.to }), el("td", { class: "num", text: money(x.amount, cur) }),
+    el("td", { class: "num", text: ordinal(x.usual_day) }), el("td", { class: "num", text: `${x.months} months` }))));
+  const fixTable = el("div", {}, el("div", { class: "tablewrap" }, el("table", {},
+      el("thead", {}, el("tr", {}, ...["Paid to", "Amount", "Usual day", "Paid"].map((h, i) => el("th", { class: i ? "num" : "", text: h })))), fb)),
+    el("p", { class: "hint", text: "Same amount to the same person every month: could be rent, a chit fund or a private loan. Ask the applicant; not counted as EMI." }));
 
   const acct = el("dl", { class: "fields" });
   const recText = C.balance_checked
@@ -910,10 +961,10 @@ function renderStatement(data) {
 
   const mt = el("tbody");
   (r.months || []).forEach(m => mt.append(el("tr", {}, el("td", { text: monthName(m.month) }),
-    ...[m.income, m.expenses, m.emi, m.credits, m.debits, m.closing_balance, m.min_balance]
-      .map(v => el("td", { class: "num", text: blank(v) ? "–" : money(v, cur) })))));
+    ...[m.income, m.emi, m.expenses, m.left, m.closing_balance, m.min_balance]
+      .map((v, i) => el("td", { class: "num" + (i === 3 && !blank(v) ? (v >= 0 ? " pos" : " neg") : ""), text: blank(v) ? "–" : money(v, cur) })))));
   const monthsTable = el("div", { class: "tablewrap" }, el("table", {},
-    el("thead", {}, el("tr", {}, ...["Month", "Income", "Expenses", "EMI", "Money in", "Money out", "Closing bal.", "Lowest bal."]
+    el("thead", {}, el("tr", {}, ...["Month", "Salary / income", "EMIs", "Expenses", "Left", "Closing bal.", "Lowest bal."]
       .map((h, i) => el("th", { class: i ? "num" : "", text: h })))), mt));
 
   // all transactions, filterable by category
@@ -939,10 +990,16 @@ function renderStatement(data) {
 
   frame(view, {
     title: "Bank statement", meta,
-    sections: [figs, group(`Red flags · risk ${risk}`, fl), group("Where the money goes (average per month)", brk.length ? bars : notesList([["info", "No spending found."]])),
+    sections: [figs, group(`Red flags · risk ${risk}`, fl), group("Salary after cuttings (average per month)", cut),
+               group(`EMIs and loans${loans.length ? ` · ${money(emiNow, cur)} per month` : ""}`, loanTable),
+               group("Salary and regular income", incTable),
+               ...(fx.length ? [group("Fixed monthly payments to people", fixTable)] : []),
+               group("Where the money goes (average per month)", brk.length ? bars : notesList([["info", "No spending found."]])),
                group("Month by month", monthsTable), group("Banker's view", bank), group("Account", acct), txTable],
   });
 }
+
+const ordinal = d => blank(d) ? "–" : d + (d % 10 === 1 && d !== 11 ? "st" : d % 10 === 2 && d !== 12 ? "nd" : d % 10 === 3 && d !== 13 ? "rd" : "th");
 
 /* ---------- education-loan sanction letter ---------- */
 const inr = n => blank(n) ? null : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n);

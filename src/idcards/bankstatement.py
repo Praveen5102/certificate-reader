@@ -260,12 +260,13 @@ CATEGORIES: list[tuple[str, str, str]] = [
     ("Interest", "credit", r"INT\.?\s*PD|INTEREST|\bINT\s*CR"),
     ("Refund", "credit", r"REFUND|REVERSAL|CASHBACK"),
     ("Cash deposit", "credit", r"\bCDM\b|CASH\s*DEP|BY\s*CASH|ATM\s*DEPOSIT|CASH\s*DEPOSIT"),
-    ("EMI / loan", "debit", r"\bNACH\b|\bACH\b|\bECS\b|\bEMI\b|LOAN\s*(RECOVERY|ACCOUNT|REPAY)|\bSI\b|BAJAJ\s*FIN|PIRAMAL|"
-                            r"HOUSING\s*FINANCE|LICHOUSING|SMFG|FIVE\s*STAR|HDB\s*FIN|TATA\s*CAP|MUTHOOT|MANAPPURAM|"
-                            r"FULLERTON|IIFL|HOME\s*CREDIT|KREDITBEE|NAVI|MONEYVIEW|CREDILA|AVANSE"),
-    ("Credit card", "debit", r"CREDIT\s*CARD|\bCC\s*PAY|\bCRED\b|CARD\s*BILL|BILLDESK.*CARD"),
-    ("Insurance", "debit", r"\bLIC\b(?!\s*HOUSING)|INSURANCE|PREMIUM|HDFC\s*LIFE|SBI\s*LIFE|STAR\s*HEALTH|POLICYBAZAAR|ICICI\s*PRU"),
+    ("Credit card", "debit", r"CREDIT\s*CARD|\bCC\s*PAY|\bCRED\b|CARD\s*BILL|BILLDESK.*CARD|\bSLICE\b|ONECARD|UNI\s*CARD"),
+    ("Insurance", "debit", r"\bLIC\b(?!\s*HOUSING)|INSURANCE|PREMIUM|HDFC\s*LIFE|SBI\s*LIFE|STAR\s*HEALTH|POLICY\s*BAZ|ICICI\s*PRU"),
     ("Investments / savings", "debit", r"\bSIP\b|MUTUAL|ZERODHA|GROWW|UPSTOX|\bNSE\b|\bBSE\b|\bRD\b|\bFD\b|DEPOSIT\s*A/?C|PPF|NPS"),
+    ("EMI / loan", "debit", r"\bNACH\b|\bACH\b|ACH\s*-?\s*DR|\bECS\b|\bEMI\b|LOAN|\bSI\b|AUTOPAY|MANDATE|"
+                            r"BAJAJ\s*FIN|PIRAMAL|HOUSING\s*FIN|LICHOUSING|SMFG|FIVE\s*STAR|HDB\s*FIN|TATA\s*CAP|MUTHOOT|"
+                            r"MANAPPURAM|FULLERTON|IIFL|HOME\s*CREDIT|HCREFIN|KREDITBEE|\bNAVI\b|MONEY\s*VIEW|CREDILA|AVANSE|"
+                            r"KOTAK\s*MAH\w*\s*PRIME|MAHINDRA\s*FIN|CHOLA|SHRIRAM|TVS\s*CREDIT|HERO\s*FIN"),
     ("Bills / utilities", "debit", r"ELECTRIC|APCPDCL|TSSPDCL|TSNPDCL|APSPDCL|BESCOM|AIRTEL|\bJIO\b|VODAFONE|\bVI\b|BSNL|DTH|"
                                    r"TATA\s*PLAY|BROADBAND|\bGAS\b|WATER|RECHARGE|BILL\s*PAY|BBPS|ACT\s*FIBER"),
     ("Education", "debit", r"SCHOOL|COLLEGE|UNIVERSITY|ACADEMY|FEES|TUITION"),
@@ -302,8 +303,204 @@ def _key(desc: str) -> str:
     """Counterparty key: description without reference numbers."""
     words = [w for w in re.split(r"[\s/*:\-]+", desc.upper()) if w and not re.search(r"\d", w) and len(w) > 2
              and w not in {"UPI", "NEFT", "IMPS", "RTGS", "PAYMENT", "PAYMEN", "PAYME", "PAYM", "TRANSFER", "FROM",
-                           "BANK", "LTD", "LIMITED", "INDIA", "STATE", "P2A", "P2M", "OF"}]
+                           "BANK", "LTD", "LIMITED", "INDIA", "STATE", "P2A", "P2M", "OF", "PAID", "RECEIVED",
+                           "TRANSACTION", "UTR", "NO.", "WDL", "TFR", "DEP", "NEFTO", "SBIN", "UTIB", "HDFC", "ICIC", "ICICI",
+                           "AXIS", "UNION", "INDIAN", "BARB", "CNRB", "KKBK", "PUNB", "YESB", "IDIB"}]
     return " ".join(words[:3])
+
+
+# ------------------------------------------------------------------ loans / EMIs
+_LENDERS: list[tuple[str, str | None, str | None]] = [
+    # (pattern, lender name, loan type) - specific lenders first, plain banks last (their type is unknown)
+    (r"LIC\s*HOUSING|LICHOUSING|LICHFL", "LIC Housing Finance", "Home loan"),
+    (r"PNB\s*HOUSING|PNBHFL", "PNB Housing Finance", "Home loan"),
+    (r"BAJAJ\s*HOUSING", "Bajaj Housing Finance", "Home loan"),
+    (r"AAVAS|AADHAR\s*HOUSING|CAN\s*FIN\s*HOMES|REPCO|GRUH|HOME\s*FIRST|APTUS", None, "Home loan"),
+    (r"KOTAK\s*MAH\w*\s*PRIME", "Kotak Mahindra Prime", "Vehicle loan"),
+    (r"MAHINDRA\s*FIN|M\s*&\s*M\s*FIN", "Mahindra Finance", "Vehicle loan"),
+    (r"CHOLA", "Cholamandalam Finance", "Vehicle loan"),
+    (r"SHRIRAM", "Shriram Finance", "Vehicle loan"),
+    (r"TVS\s*CREDIT", "TVS Credit", "Two-wheeler / consumer loan"),
+    (r"HERO\s*FIN", "Hero FinCorp", "Two-wheeler loan"),
+    (r"TOYOTA\s*FIN|SUNDARAM\s*FIN|HYUNDAI|MARUTI", None, "Vehicle loan"),
+    (r"MUTHOOT", "Muthoot Finance", "Gold loan"),
+    (r"MANAPPURAM", "Manappuram Finance", "Gold loan"),
+    (r"CREDILA", "HDFC Credila", "Education loan"),
+    (r"AVANSE", "Avanse", "Education loan"),
+    (r"AUXILO|PRODIGY|MPOWER|INCRED", None, "Education loan"),
+    (r"BAJAJ\s*FIN", "Bajaj Finance", "Consumer / personal loan"),
+    (r"HOME\s*CREDIT|HCREFIN", "Home Credit", "Consumer loan"),
+    (r"HDB\s*FIN", "HDB Financial", "Personal / consumer loan"),
+    (r"TATA\s*CAP", "Tata Capital", "Personal loan"),
+    (r"KREDITBEE|\bNAVI\b|MONEY\s*VIEW|FIBE|EARLYSALARY|CASHE|STASHFIN|MPOKKET|LAZYPAY|PAYSENSE|TRUEBALANCE|KISSHT",
+     None, "Personal loan (app)"),
+    (r"FIVE\s*STAR", "Five Star Business Finance", "Business / property loan"),
+    (r"SMFG|FULLERTON", "SMFG India Credit", "Personal / business loan"),
+    (r"PIRAMAL", "Piramal Finance", "Home / personal loan"),
+    (r"IIFL", "IIFL Finance", None),
+    (r"INDUSIND", "IndusInd Bank", None), (r"ICICI", "ICICI Bank", None), (r"HDFC", "HDFC Bank", None),
+    (r"AXIS", "Axis Bank", None), (r"KOTAK", "Kotak Mahindra Bank", None), (r"\bSBI|STATE\s*BANK", "SBI", None),
+    (r"IDFC", "IDFC FIRST Bank", None), (r"YES\s*BANK", "Yes Bank", None),
+]
+_TYPE_WORDS = [(r"HOME\s*LOAN|HOUSING|\bHL\b", "Home loan"), (r"\bCAR\b|VEHICLE|AUTO\s*LOAN|TWO\s*WHEELER|\bTW\b", "Vehicle loan"),
+               (r"GOLD", "Gold loan"), (r"EDU", "Education loan"), (r"PERSONAL|\bPL\b", "Personal loan"),
+               (r"BUSINESS|\bLAP\b|MSME", "Business loan")]
+_OWN_LOAN = re.compile(r"LOAN\s*(?:RECOVERY|ACCOUNT\s*PAYMENTS?|REPAY\w*|A/?C)\s*(?:FOR)?\s*:?\s*(\d{6,})", re.I)
+_MANDATE = re.compile(r"\bNACH\b|\bACH\b|ACH\s*-?\s*DR|\bECS\b|AUTOPAY|MANDATE|\bSI\b", re.I)
+
+
+def _lender(desc: str) -> tuple[str, str | None, str | None]:
+    """(lender, loan type, own-bank loan account) for an EMI / card debit."""
+    d = desc.upper()
+    typ = next((t for pat, t in _TYPE_WORDS if re.search(pat, d)), None)
+    own = _OWN_LOAN.search(d)
+    if own:
+        return f"This bank (loan a/c X{own.group(1)[-4:]})", typ, own.group(1)
+    for pat, name, t in _LENDERS:
+        if re.search(pat, d):
+            return name or (re.search(pat, d).group(0).title()), t or typ, None
+    return (_key(desc).title() or "Unknown lender"), typ, None
+
+
+def _amount_groups(ts: list[dict], tol: float) -> list[list[dict]]:
+    """Split one payee's debits into groups of similar amount (two loans from one lender)."""
+    groups: list[list[dict]] = []
+    for t in sorted(ts, key=lambda t: t["date"]):
+        for g in groups:
+            ref = statistics.median(x["amount"] for x in g)
+            if abs(t["amount"] - ref) <= tol * ref:
+                g.append(t)
+                break
+        else:
+            groups.append([t])
+    return groups
+
+
+def _month_runs(g: list[dict]) -> list[list[dict]]:
+    """Split payments where 2+ months in a row are missing: same lender and amount, but a different loan."""
+    runs: list[list[dict]] = []
+    for t in sorted(g, key=lambda t: t["date"]):
+        if runs:
+            a, b = runs[-1][-1]["date"], t["date"]
+            if (int(b[:4]) * 12 + int(b[5:7])) - (int(a[:4]) * 12 + int(a[5:7])) < 3:
+                runs[-1].append(t)
+                continue
+        runs.append([t])
+    return runs
+
+
+def _months_between(a: str, b: str) -> list[str]:
+    y, m = int(a[:4]), int(a[5:7])
+    out = []
+    while f"{y:04d}-{m:02d}" <= b:
+        out.append(f"{y:04d}-{m:02d}")
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def find_loans(txns: list[dict]) -> tuple[list[dict], list[dict]]:
+    """EMIs grouped per loan, and fixed same-amount monthly payments to people (rent / chit / private loan?)."""
+    if not txns:
+        return [], []
+    start, end = dt.date.fromisoformat(txns[0]["date"]), dt.date.fromisoformat(txns[-1]["date"])
+    # a fixed amount paid by mandate (NACH / autopay) in 3+ months is an EMI even when no lender word is printed
+    by_payee = defaultdict(list)
+    for t in txns:
+        if t["type"] == "debit" and t["category"] == "Transfers / UPI payments" and t["amount"] >= 1000:
+            by_payee[_key(t["description"])].append(t)
+    fixed = []
+    for k, ts in by_payee.items():
+        for g in _amount_groups(ts, 0.03):
+            months = {t["date"][:7] for t in g}
+            if not k or len(months) < 3 or len(g) > len(months) + 1:
+                continue
+            if all(_MANDATE.search(t["description"]) for t in g):
+                for t in g:
+                    t["category"] = "EMI / loan"
+                continue
+            fixed.append({"to": k.title(), "amount": round(statistics.median(t["amount"] for t in g), 2),
+                          "months": len(months), "usual_day": Counter(int(t["date"][8:]) for t in g).most_common(1)[0][0],
+                          "last_paid": max(t["date"] for t in g)})
+    fixed.sort(key=lambda f: -f["amount"])
+
+    groups = defaultdict(list)
+    for t in txns:
+        if t["type"] == "debit" and t["category"] in ("EMI / loan", "Credit card"):
+            lender, typ, own = _lender(t["description"])
+            if t["category"] == "Credit card":
+                typ = "Credit card bill"
+            if t["amount"] < 300 and not own:        # Rs 1 mandate checks, small charges
+                continue
+            groups[(lender, own, typ if t["category"] == "Credit card" else None)].append((t, typ))
+    loans = []
+    for (lender, own, _), items in groups.items():
+        ts = [t for t, _ in items]
+        typ = next((ty for _, ty in items if ty), None) or "Loan (type not shown)"
+        parts = [ts] if own or typ == "Credit card bill" else _amount_groups(ts, 0.12)
+        if not own and typ != "Credit card bill":
+            parts = [run for g in parts for run in _month_runs(g)]
+        for g in parts:
+            per_month = defaultdict(float)
+            for t in g:
+                per_month[t["date"][:7]] += t["amount"]
+            first, last = min(t["date"] for t in g), max(t["date"] for t in g)
+            gap_end = (end - dt.date.fromisoformat(last)).days
+            missed = [m for m in _months_between(first[:7], last[:7]) if m not in per_month]
+            if typ == "Credit card bill":
+                status = "Card bill (not an EMI)"
+            elif (len(g) == 1 and not own and _MANDATE.search(g[0]["description"]) and gap_end <= 40
+                  and (dt.date.fromisoformat(first) - start).days > 40):
+                # first EMI of a new loan, taken by mandate near the end of the statement
+                status = "New (started " + dt.date.fromisoformat(first).strftime("%b %Y") + ", 1 EMI so far)"
+            elif len(g) == 1 and not own:
+                status = "One-time payment (part-payment / closure?)"
+            elif gap_end > 40:
+                status = "Stopped (closed?)"
+            elif len(missed) >= len(per_month):
+                status = "Irregular payments"
+            elif (dt.date.fromisoformat(first) - start).days > 40:
+                status = "New (started " + dt.date.fromisoformat(first).strftime("%b %Y") + ")"
+            else:
+                status = "Running"
+            if len(g) == 1 and g[0]["amount"] < 1000 and not own:
+                continue
+            emi = round(statistics.median(per_month.values()), 2)
+            loans.append({"lender": lender, "loan_type": typ, "monthly_emi": emi, "status": status,
+                          "counted": status == "Running" or status.startswith("New"),
+                          "usual_day": Counter(int(t["date"][8:]) for t in g).most_common(1)[0][0],
+                          "payments": len(g), "months_paid": len(per_month), "missed_months": missed,
+                          "first_paid": first, "last_paid": last, "total_paid": round(sum(t["amount"] for t in g), 2)})
+    for l in loans:     # one smaller payment to a lender with a running loan: last / extra instalment, not a new loan
+        if l["status"].endswith("1 EMI so far)") and any(
+                o is not l and o["lender"] == l["lender"] and o["counted"] and o["payments"] > 1
+                and o["monthly_emi"] > l["monthly_emi"] for o in loans):
+            l["status"], l["counted"] = "Extra / last instalment of a loan above", False
+    loans.sort(key=lambda l: (not l["counted"], l["loan_type"] == "Credit card bill", -l["monthly_emi"]))
+    return loans, fixed
+
+
+def income_sources(txns: list[dict]) -> list[dict]:
+    g = defaultdict(list)
+    for t in txns:
+        if t["type"] == "credit" and t["category"] == "Salary":      # one employer, however the narration varies
+            g["salary"].append(t)
+        elif t["type"] == "credit" and t["category"] == "Regular income":
+            g[_key(t["description"])].append(t)
+    out = []
+    for k, ts in g.items():
+        per_month = defaultdict(float)
+        for t in ts:
+            per_month[t["date"][:7]] += t["amount"]
+        if k == "salary":
+            names = Counter(_key(re.sub(r"\b(SALARY|SAL|FOR|THE|MONTH|CREDIT|OF|JAN\w*|FEB\w*|MAR\w*|APR\w*|MAY|JUNE?|JULY?|AUG\w*|SEP\w*|OCT\w*|NOV\w*|DEC\w*)\b", " ", t["description"].upper()))
+                            for t in ts)
+            names.pop("", None)
+            k = names.most_common(1)[0][0] if names else "Salary"
+        out.append({"from": k.title(), "kind": "Salary" if any(t["category"] == "Salary" for t in ts) else "Regular credit",
+                    "monthly_amount": round(statistics.median(per_month.values()), 2), "months": len(per_month),
+                    "usual_day": Counter(int(t["date"][8:]) for t in ts).most_common(1)[0][0],
+                    "last_received": max(t["date"] for t in ts)})
+    return sorted(out, key=lambda x: -x["monthly_amount"] * x["months"])
 
 
 # ------------------------------------------------------------------ analysis
@@ -320,6 +517,7 @@ def analyse(txns: list[dict], holder: str = "") -> dict[str, Any]:
     for t in txns:
         if t["type"] == "credit" and t["category"] == "Transfers in" and t["amount"] >= 10_000 and _key(t["description"]) in regular:
             t["category"] = "Regular income"
+    loans, fixed = find_loans(txns)
 
     months: dict[str, dict] = {}
     for t in txns:
@@ -350,6 +548,7 @@ def analyse(txns: list[dict], holder: str = "") -> dict[str, Any]:
         m["by_category"] = {c: round(v, 2) for c, v in m["by_category"].most_common()}
         for f in ("credits", "debits", "income", "emi", "expenses"):
             m[f] = round(m[f], 2)
+        m["left"] = round(m["income"] - m["emi"] - m["expenses"], 2)
         month_rows.append(m)
     # averages over whole months only (drop a partial first / last month when there are enough)
     full = month_rows
@@ -394,7 +593,14 @@ def analyse(txns: list[dict], holder: str = "") -> dict[str, Any]:
     charges = [t for t in txns if t["category"] == "Bank charges" and re.search(r"MIN|NON\s*MAINT|PENALTY", t["description"], re.I)]
     if charges:
         flags.append({"level": "low", "text": f"{len(charges)} minimum-balance / penalty charges"})
-    foir = round(emi / income, 2) if income else None
+    # EMI obligation = the running loans' monthly EMIs (one-off part-payments and closed loans left out)
+    current = [l for l in loans if l["counted"]]
+    emi_now = round(sum(l["monthly_emi"] for l in current), 2) if current else emi
+    foir = round(emi_now / income, 2) if income else None
+    missed = [l for l in current if l["missed_months"]]
+    if missed:
+        flags.append({"level": "medium", "text": f"{len(missed)} loan(s) with a month where no EMI was paid from this account",
+                      "items": [f"{l['lender']}: {', '.join(l['missed_months'])}" for l in missed]})
     if foir is not None and foir > 0.5:
         flags.append({"level": "high" if foir > 0.65 else "medium",
                       "text": f"existing EMIs take {foir * 100:.0f}% of the monthly income (FOIR)"})
@@ -402,7 +608,9 @@ def analyse(txns: list[dict], holder: str = "") -> dict[str, Any]:
     summary = {
         "months_covered": len(month_rows), "months_averaged": len(full),
         "avg_monthly_income": income, "avg_monthly_expenses": expenses, "avg_monthly_emi": emi,
-        "avg_monthly_surplus": round(income - expenses - emi, 2),
+        "monthly_emi_obligation": emi_now, "running_loans": len([l for l in current if l["loan_type"] != "Credit card bill"]),
+        "income_after_emi": round(income - emi_now, 2),
+        "avg_monthly_surplus": round(income - emi_now - expenses, 2),
         "avg_monthly_credits": avg("credits"), "avg_monthly_debits": avg("debits"),
         "foir": foir,
         "avg_balance": round(sum(bals) / len(bals), 2) if bals else None,
@@ -414,7 +622,8 @@ def analyse(txns: list[dict], holder: str = "") -> dict[str, Any]:
     }
     levels = [f["level"] for f in flags]
     summary["risk"] = "high" if "high" in levels else ("medium" if "medium" in levels else "low")
-    return {"months": month_rows, "summary": summary, "flags": flags}
+    return {"months": month_rows, "summary": summary, "flags": flags, "loans": loans, "fixed_payments": fixed,
+            "income_sources": income_sources(txns)}
 
 
 def _brief(t: dict) -> str:
@@ -573,7 +782,8 @@ def extract_statement_lines(lines: list[str], source: str) -> dict[str, Any]:
     txns, info = build_transactions(lines)
     checked = [t for t in txns if t["balance_check"] in ("ok", "mismatch")]
     ok = sum(1 for t in checked if t["balance_check"] == "ok")
-    analysis = analyse(txns, acct["holder"]) if txns else {"months": [], "summary": {}, "flags": []}
+    analysis = analyse(txns, acct["holder"]) if txns else {"months": [], "summary": {}, "flags": [], "loans": [],
+                                                           "fixed_payments": [], "income_sources": []}
     flags = analysis["flags"]
     rec = round(100 * ok / len(checked), 1) if checked else None
     if checked and ok < len(checked):
@@ -598,6 +808,7 @@ def extract_statement_lines(lines: list[str], source: str) -> dict[str, Any]:
                    "balance_reconciled_percent": rec, "has_running_balance": info.get("has_balance"),
                    "order": info.get("order"), "opening_balance": info.get("opening_balance")},
         "summary": analysis["summary"], "months": analysis["months"], "flags": flags,
+        "loans": analysis["loans"], "fixed_payments": analysis["fixed_payments"], "income_sources": analysis["income_sources"],
         "transactions": txns,
         "review": {"status": status, "fields_requiring_review": [f"flag{i}" for i in range(len(flags))],
                    "reasons": {f"flag{i}": f["text"] for i, f in enumerate(flags)}},
@@ -661,4 +872,6 @@ def flat(result: dict) -> dict:
     return {"document_type": result["document_type"], **{f"account_{k}": v for k, v in result.get("account", {}).items()},
             "period_from": result.get("period", {}).get("from"), "period_to": result.get("period", {}).get("to"),
             **s, "months": [{k: v for k, v in m.items() if k != "by_category"} for m in result.get("months", [])],
+            "loans": result.get("loans", []), "income_sources": result.get("income_sources", []),
+            "fixed_payments": result.get("fixed_payments", []),
             "flags": [f["text"] for f in result.get("flags", [])]}

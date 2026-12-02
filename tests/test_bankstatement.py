@@ -45,6 +45,32 @@ def test_bounce_and_betting_are_flagged():
     assert "bounce" in texts and "betting" in texts and r["summary"]["risk"] == "high"
 
 
+def test_emis_grouped_per_loan_with_type_and_salary_after_cuttings():
+    rows, bal = ["IFSC : SBIN0000001", "OPENING BALANCE", "10,000.00"], 10_000.0
+    for m in range(1, 7):
+        pays = [(1, "NEFT SALARY FOR THE MONTH ACME LTD", 85_000), (3, "ACH-DR-LICHousingFinanceLtd- 700000000001", -21_500),
+                (5, "ACHDr NACH0000001 KOTAKMAHPRIMEL", -9_800), (7, "UPI/DR/1/RENT TESTOWNER/Payment", -12_000),
+                (9, "UPI/DR/2/ZOMATO/Payment", -3_500)]
+        if m >= 3:
+            pays.append((2, "UPI/P2M/3/BAJAJ FIN/HDFC BANK/Autopay", -4_200))
+        if m == 4:
+            pays.append((20, "UPI/P2M/4/BAJAJ FINANCE LIMITED/UPI", -30_000))     # part-payment, not an EMI
+        for day, desc, amt in sorted(pays):
+            bal += amt
+            rows += [f"{day:02d}/{m:02d}/2026", desc, f"{abs(amt):,.2f}", f"{bal:,.2f}"]
+    r = extract_statement_lines(rows, "PDF text")
+    loans = {(l["lender"], l["monthly_emi"]): l for l in r["loans"]}
+    assert loans[("LIC Housing Finance", 21_500)]["loan_type"] == "Home loan"
+    assert loans[("Kotak Mahindra Prime", 9_800)]["loan_type"] == "Vehicle loan"
+    assert loans[("Bajaj Finance", 4_200)]["status"].startswith("New")
+    assert not loans[("Bajaj Finance", 30_000)]["counted"]
+    s = r["summary"]
+    assert s["monthly_emi_obligation"] == 35_500 and s["running_loans"] == 3
+    assert s["income_after_emi"] == 49_500 and s["avg_monthly_surplus"] == 49_500 - s["avg_monthly_expenses"]
+    assert r["income_sources"][0]["from"] == "Acme" and r["income_sources"][0]["monthly_amount"] == 85_000
+    assert r["fixed_payments"][0]["amount"] == 12_000                               # rent-like, not an EMI
+
+
 def test_money_formats():
     vals = lambda s: [t["value"] for t in money_tokens(s)]
     assert vals("462.39(Dr) 0.00(Cr)") == [462.39, 0.0]
