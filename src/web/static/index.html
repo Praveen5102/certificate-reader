@@ -355,6 +355,7 @@
     <symbol id="i-ssc" viewBox="0 0 24 24"><path d="M2 5h6a4 4 0 0 1 4 4v11a3 3 0 0 0-3-3H2z"/><path d="M22 5h-6a4 4 0 0 0-4 4v11a3 3 0 0 1 3-3h7z"/></symbol>
     <symbol id="i-bank" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 14h4M7 17h7"/></symbol>
     <symbol id="i-loan" viewBox="0 0 24 24"><path d="M3 21h18"/><path d="M6 17v-6M10 17v-6M14 17v-6M18 17v-6"/><path d="m12 3 9 5H3z"/></symbol>
+    <symbol id="i-tax" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="m9 16 6-6"/><circle cx="9.5" cy="10.5" r="1"/><circle cx="14.5" cy="15.5" r="1"/></symbol>
     <symbol id="i-pan" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h6M7 12h10M7 15h4"/></symbol>
     <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
@@ -488,6 +489,9 @@ const TYPES = [
   { id: "bank_statement", name: "Bank statement", sub: "6 months, any bank", icon: "bank", max: 4,
     drop: "Drop the bank statement here or <u>browse</u>", hint: "PDF from net banking, or a scan, up to 4 files",
     empty: "Income, monthly expenses, EMIs and red flags are worked out, and every row is checked against the running balance." },
+  { id: "itr", name: "Income tax return (ITR)", sub: "ITR, ITR-V, ITR-U, Form 16", icon: "tax", max: 4,
+    drop: "Drop the ITR here or <u>browse</u>", hint: "PDF from the e-filing portal, or a scan, up to 4 files",
+    empty: "Income, turnover, tax and filing details are read, and every total is re-added from its parts." },
   { id: "sanction", name: "Loan sanction letter", sub: "Education loan from any lender", icon: "loan", max: 4,
     drop: "Drop the sanction letter here or <u>browse</u>", hint: "PDF from the lender, or a scan or photo, up to 4 files",
     empty: "The amount in figures is checked against the amount in words, and the instalment periods against the tenure." },
@@ -696,6 +700,7 @@ function renderResult(data) {
   if (data.kind === "aadhaar" || data.kind === "pan") return renderId(data);
   if (data.kind === "ssc") return renderSsc(data);
   if (data.kind === "sanction") return renderSanction(data);
+  if (data.kind === "itr") return renderITR(data);
   if (data.kind === "bank_statement") return renderStatement(data);
   return renderCertificate(data);
 }
@@ -884,6 +889,52 @@ function renderStatement(data) {
   fig(`EMIs per month${S.running_loans ? ` (${S.running_loans} loan${S.running_loans > 1 ? "s" : ""})` : ""}`, money(emiNow, cur));
   fig("Left after EMIs", money(S.income_after_emi, cur), S.income_after_emi >= 0 ? "pos" : "neg");
   fig("Left after EMIs + expenses", money(S.avg_monthly_surplus, cur), S.avg_monthly_surplus >= 0 ? "pos" : "neg");
+  fig("MAB (monthly average balance)", money(S.mab, cur));
+  fig("Salary credits / month", money(S.avg_monthly_salary_credits, cur));
+  fig("Business credits / month", money(S.avg_monthly_business_credits, cur));
+  fig("Third-party credits / month", money(S.avg_monthly_third_party_credits, cur));
+
+  // money coming in, by type
+  const CR = r.credits || {};
+  const th = (hs, numFrom) => el("thead", {}, el("tr", {}, ...hs.map((h, i) => el("th", { class: i >= numFrom ? "num" : "", text: h }))));
+  const table = (hs, numFrom, rows) => el("div", { class: "tablewrap" }, el("table", {}, th(hs, numFrom), el("tbody", {}, ...rows)));
+  const td = (t, num) => el("td", { class: num ? "num" : "", text: blank(t) ? "–" : t });
+  const typeNote = { "Salary": "Salary from the employer", "Business": "From firms / shops / payment gateways, cheques",
+    "Third party": "From other people (UPI, IMPS, NEFT)", "Employer (not salary)": "Reimbursements, bonus, other from employer",
+    "Loan disbursal": "A loan credited: not income", "PF / insurance / pension / govt": "PF, LIC, pension, subsidy",
+    "Cash deposit": "Cash put in", "Self transfer": "From the holder's own account", "Refund / interest": "Refunds, reversals, interest" };
+  const byType = Object.entries(CR.by_type || {});
+  const creditTable = byType.length ? table(["Type", "What it is", "Per month", "Total", "Entries", "Share"], 2,
+    byType.map(([k, v]) => el("tr", { class: ["Loan disbursal", "Self transfer", "Refund / interest"].includes(k) ? "dimrow" : "" },
+      td(k), td(typeNote[k] || ""), td(money(v.monthly_avg, cur), 1), td(money(v.total, cur), 1), td(v.count, 1), td(`${v.share_percent}%`, 1))))
+    : notesList([["info", "No credits found."]]);
+
+  const SAL = CR.salary || {};
+  const salBlock = (SAL.credits || []).length ? el("div", {},
+    (() => { const d = el("dl", { class: "fields" });
+      [["Employer", SAL.employer], ["Average per month", money(SAL.monthly_avg, cur)],
+       ["Latest salary", money(SAL.latest, cur)], ["Lowest / highest month", SAL.lowest == null ? null : `${money(SAL.lowest, cur)} / ${money(SAL.highest, cur)}`],
+       ["Change between months", SAL.variation_percent == null ? null : `${SAL.variation_percent}%`],
+       ["Usual salary day", ordinal(SAL.usual_day)],
+       ["Months received", `${SAL.months_received}` + (SAL.months_missing?.length ? ` (missing: ${SAL.months_missing.map(monthName).join(", ")})` : "")]]
+        .forEach(([label, value]) => row(d, { label, value, empty: "Not found" })); return d; })(),
+    table(["Date", "From", "Amount"], 2, SAL.credits.map(c => el("tr", {}, td(fmtDate(c.date)), td(c.from), td(money(c.amount, cur), 1)))))
+    : notesList([["bad", "No salary credits found in this statement."]]);
+
+  const payerTable = (list, hint) => list?.length ? el("div", {},
+    table(["From", "Total", "Times", "Months", "Largest", "Last"], 1, list.slice(0, 12).map(x => el("tr", {},
+      td(x.from + (x.regular ? " · regular" : "")), td(money(x.total, cur), 1), td(x.count, 1), td(x.months, 1),
+      td(money(x.largest, cur), 1), td(fmtDate(x.last_date), 1)))),
+    hint ? el("p", { class: "hint", text: hint }) : null) : null;
+  const BZ = CR.business || {}, TP = CR.third_party || {};
+  const bizBlock = payerTable(BZ.top_payers, "Firms, shops, payment-gateway settlements and cheques. Match these with the applicant's business proof.")
+    || notesList([["info", "No business credits found (no firm / shop / settlement credits)."]]);
+  const tpBlock = payerTable(TP.top_payers, (TP.distinct_payers === 1 ? "1 person. " : `${TP.distinct_payers || 0} different people, about ${TP.payers_per_month || 0} a month. `)
+    + (CR.looks_like_business_collections ? "So many payers usually means shop / business collections: confirm with the applicant." : "Ask about large or regular amounts from people."))
+    || notesList([["info", "No third-party credits found."]]);
+  const loanCr = (CR.loan_disbursals || []).length ? table(["Date", "From", "Amount"], 2,
+    CR.loan_disbursals.map(x => el("tr", {}, td(fmtDate(x.date)), td(x.from), td(money(x.amount, cur), 1)))) : null;
+  const cibil = notesList([["info", r.cibil?.note || "A bank statement does not contain the CIBIL score. Upload the CIBIL report to read it."]]);
 
   // salary after cuttings: income - EMIs - expenses
   const cut = el("div", { class: "cut" });
@@ -940,7 +991,9 @@ function renderStatement(data) {
 
   const bank = el("dl", { class: "fields" });
   [["FOIR (EMIs ÷ income)", S.foir == null ? null : `${Math.round(S.foir * 100)}%`],
-   ["Average balance", money(S.avg_balance, cur)], ["Lowest balance", money(S.min_balance, cur)],
+   ["MAB (average of day-end balances)", money(S.mab, cur)], ["Lowest month's MAB", money(S.mab_lowest_month, cur)],
+   ["ABB (5th, 10th, 15th, 20th, 25th, last day)", money(S.abb_fixed_dates, cur)],
+   ["Lowest balance", money(S.min_balance, cur)],
    ["Bounces / returns", S.bounces], ["Avg money in / month", money(S.avg_monthly_credits, cur)],
    ["Avg money out / month", money(S.avg_monthly_debits, cur)],
    ["Months", S.months_covered ? `${S.months_covered} (averages over ${S.months_averaged} full months)` : null]]
@@ -961,10 +1014,12 @@ function renderStatement(data) {
 
   const mt = el("tbody");
   (r.months || []).forEach(m => mt.append(el("tr", {}, el("td", { text: monthName(m.month) }),
-    ...[m.income, m.emi, m.expenses, m.left, m.closing_balance, m.min_balance]
-      .map((v, i) => el("td", { class: "num" + (i === 3 && !blank(v) ? (v >= 0 ? " pos" : " neg") : ""), text: blank(v) ? "–" : money(v, cur) })))));
+    ...[m.income, m.emi, m.expenses, m.left, m.mab, m.closing_balance, m.min_balance]
+      .map((v, i) => el("td", { class: "num" + (i === 3 && !blank(v) ? (v >= 0 ? " pos" : " neg") : ""),
+        title: i === 4 && m.mab_partial_month ? "Part month: averaged over the days in the statement" : null,
+        text: blank(v) ? "–" : money(v, cur) + (i === 4 && m.mab_partial_month ? " *" : "") })))));
   const monthsTable = el("div", { class: "tablewrap" }, el("table", {},
-    el("thead", {}, el("tr", {}, ...["Month", "Salary / income", "EMIs", "Expenses", "Left", "Closing bal.", "Lowest bal."]
+    el("thead", {}, el("tr", {}, ...["Month", "Salary / income", "EMIs", "Expenses", "Left", "MAB", "Closing bal.", "Lowest bal."]
       .map((h, i) => el("th", { class: i ? "num" : "", text: h })))), mt));
 
   // all transactions, filterable by category
@@ -992,14 +1047,145 @@ function renderStatement(data) {
     title: "Bank statement", meta,
     sections: [figs, group(`Red flags · risk ${risk}`, fl), group("Salary after cuttings (average per month)", cut),
                group(`EMIs and loans${loans.length ? ` · ${money(emiNow, cur)} per month` : ""}`, loanTable),
+               group("Money coming in (by type)", creditTable),
+               group("Salary credits", salBlock),
+               group(`Business credits${BZ.count ? ` · ${money(BZ.monthly_avg, cur)} per month` : ""}`, bizBlock),
+               group(`Third-party credits${TP.count ? ` · ${money(TP.monthly_avg, cur)} per month` : ""}`, tpBlock),
+               ...(loanCr ? [group("Loans credited in this period (not income)", loanCr)] : []),
                group("Salary and regular income", incTable),
                ...(fx.length ? [group("Fixed monthly payments to people", fixTable)] : []),
                group("Where the money goes (average per month)", brk.length ? bars : notesList([["info", "No spending found."]])),
-               group("Month by month", monthsTable), group("Banker's view", bank), group("Account", acct), txTable],
+               group("Month by month", monthsTable), group("Banker's view", bank), group("CIBIL score", cibil), group("Account", acct), txTable],
   });
 }
 
 const ordinal = d => blank(d) ? "–" : d + (d % 10 === 1 && d !== 11 ? "st" : d % 10 === 2 && d !== 12 ? "nd" : d % 10 === 3 && d !== 13 ? "rd" : "th");
+
+/* ---------- income tax return ---------- */
+function renderITR(data) {
+  const r = data.full, F = r.fields || {}, reasons = r.review?.reasons || {}, C = r.checks || {};
+  const v = k => F[k]?.value;
+  const rs = n => blank(n) ? null : inr(n);
+  const labels = { pan: "PAN", assessment_year: "Assessment year", gross_total_income: "Gross total income",
+                   taxable_total_income: "Taxable total income", filing_date: "Filing date", balance_sheet: "Balance sheet",
+                   business_turnover: "Business turnover", business_income: "Business income", annual_salary: "Salary" };
+  const meta = [["file", data.file], ["clock", data.seconds + " s"], ["info", C.text_source ? `Read from ${C.text_source}` : null]];
+  if (r.document_type !== "itr") {
+    const nice = { gstin: "GSTIN", legal_name: "Legal name", trade_name: "Trade name", constitution: "Constitution",
+                   registered_since: "Registered since", registration_type: "Registration type", address: "Business address",
+                   valid_to: "Valid to", prepared_for: "Prepared for", as_on: "As on", balance_sheet_total: "Balance sheet total",
+                   loans_shown: "Loans shown", sundry_debtors: "Sundry debtors", cash_at_bank: "Cash at bank", cash_in_hand: "Cash in hand" };
+    const money = new Set(["balance_sheet_total", "loans_shown", "sundry_debtors", "cash_at_bank", "cash_in_hand"]);
+    const keys = Object.keys(F);
+    const details = keys.length ? (() => {
+      const dl = el("dl", { class: "fields" });
+      keys.forEach(k => row(dl, { label: nice[k] || k, value: money.has(k) ? rs(v(k)) : (k === "registered_since" ? fmtDate(v(k)) : v(k)),
+                                  copy: k === "gstin" }));
+      return dl;
+    })() : null;
+    return frame(data, { title: r.title || "Not an income tax return", meta, labels,
+                         sections: [notesList([[keys.length ? "info" : "bad", r.notes || "Upload the ITR from the e-filing portal."]]),
+                                    ...(details ? [group("Details", details)] : [])] });
+  }
+  const figs = el("div", { class: "figures", role: "group", "aria-label": "Income summary" });
+  const fig = (k, val, sub) => figs.append(el("div", { class: "fig" }, el("div", { class: "k", text: k }),
+    el("div", { class: "n" + (blank(val) ? " dim" : ""), text: blank(val) ? "Not printed" : String(val) }),
+    sub ? el("div", { class: "sub", text: sub }) : null));
+  fig("Gross total income", rs(v("gross_total_income")), F.gross_total_income?.source?.startsWith("not printed") ? "Not on the ITR-V" : null);
+  fig("Taxable total income", rs(v("taxable_total_income")));
+  fig("Monthly income", rs(v("monthly_income")), F.monthly_income?.source);
+  fig("Business turnover", rs(v("business_turnover") ?? r.business?.turnover));
+
+  const list = rows => {
+    const dl = el("dl", { class: "fields" });
+    rows.forEach(([label, key, val, opts]) => row(dl, { label, value: val !== undefined ? val : v(key), reason: reasons[key], ...(opts || {}) }));
+    return dl;
+  };
+  const ok = (name, tip) => ({ verified: C[name] === true, verifiedTip: tip });
+  const ret = list([
+    ["ITR type", "itr_form"], ["Assessment year", "assessment_year", v("assessment_year") ? `${v("assessment_year")} (income of FY ${v("financial_year")})` : null],
+    ["Filed under", "filed_under"], ["Filing date", "filing_date", fmtDate(v("filing_date"))],
+    ["Filed on time", "filed_on_time", undefined, { empty: "–" }], ["e-Verified", "e_verified", undefined, { empty: "–" }],
+    ["Acknowledgement no.", "acknowledgement_number", undefined, { copy: true }],
+    ...(v("original_return_filed") ? [["Original return filed earlier", "original_return_filed"]] : []),
+    ...(v("reason_for_update") ? [["Reason for the updated return", "reason_for_update"]] : []),
+  ]);
+  const who = list([
+    ["Name", "name"], ["PAN", "pan", undefined, { copy: true }], ["Father's name", "father_name", undefined, { empty: "Not printed" }],
+    ["Date of birth", "date_of_birth", fmtDate(v("date_of_birth")), { empty: "Not printed" }],
+    ["Aadhaar", "aadhaar_last4", undefined, { empty: "Not printed" }], ["Status", "taxpayer_status", undefined, { empty: "Not printed" }],
+    ["City, state, PIN", "city_state_pin", undefined, { empty: "Not printed" }],
+  ]);
+  const H = r.income_heads || {};
+  const income = list([
+    ["Source of income", "source_of_income"],
+    ...(v("annual_salary") ? [["Salary (Form 16)", "annual_salary", rs(v("annual_salary"))]] : []),
+    ["Salary", null, rs(H.salary), { empty: "–" }], ["Business / profession", null, rs(H.business_profession), { empty: "–" }],
+    ["House property (rent)", null, rs(H.house_property), { empty: "–" }], ["Capital gains", null, rs(H.capital_gains), { empty: "–" }],
+    ["Other sources (interest)", null, rs(H.other_sources), { empty: "–" }],
+    ["Gross total income", "gross_total_income", rs(v("gross_total_income")), { empty: "Not printed", ...ok("gross_total_income_adds_up", "Equals the sum of the income heads") }],
+    ["Deductions (80C etc.)", "total_deductions", rs(v("total_deductions")), { empty: "Not printed" }],
+    ["Taxable total income", "taxable_total_income", rs(v("taxable_total_income")),
+      ok(C.acknowledgement_matches_return ? "acknowledgement_matches_return" : "taxable_income_matches",
+         C.acknowledgement_matches_return ? "Same on the acknowledgement and the return" : "Gross total income minus deductions")],
+    ["Monthly income", "monthly_income", rs(v("monthly_income"))],
+  ]);
+  const B = r.business || {};
+  const biz = Object.keys(B).length ? list([
+    ["Business name", null, B.business_name, { empty: "Not printed" }], ["Nature of business", null, B.nature_of_business, { empty: "Not printed" }],
+    ["Turnover", "business_turnover", rs(B.turnover), ok("turnover_adds_up", "Bank + cash receipts add up to the turnover")],
+    ["Received in bank", null, rs(B.turnover_bank), { empty: "–" }],
+    ["Received in cash", null, blank(B.turnover_cash) ? null : `${inr(B.turnover_cash)}` + (blank(B.cash_share_percent) ? "" : ` (${B.cash_share_percent}% of turnover)`), { empty: "–" }],
+    ["Business income declared", "business_income", rs(B.presumptive_income_44ad ?? B.business_income),
+      ok("presumptive_minimum_met", "At least the 6% / 8% minimum of section 44AD")],
+    ["Profit margin", null, blank(B.profit_margin_percent) ? null : `${B.profit_margin_percent}%`, { empty: "–" }],
+    ["GST turnover", null, rs(B.gst_turnover), { empty: "Not reported" }], ["GSTIN", null, B.gstin, { empty: "Not given" }],
+  ]) : null;
+  const BS = r.balance_sheet || {};
+  const bsl = Object.keys(BS).length ? list([
+    ["Existing business loans", "existing_business_loans", rs(v("existing_business_loans"))],
+    ["Own capital", null, rs(BS.own_capital)], ["Secured loans", null, rs(BS.secured_loans)], ["Unsecured loans", null, rs(BS.unsecured_loans)],
+    ["Sundry creditors", null, rs(BS.sundry_creditors)], ["Total capital + liabilities", "balance_sheet", rs(BS.total_liabilities), ok("balance_sheet_balances", "Equals total assets")],
+    ["Fixed assets", null, rs(BS.fixed_assets)], ["Stock", null, rs(BS.inventories)], ["Debtors", null, rs(BS.sundry_debtors)],
+    ["Bank balance", null, rs(BS.bank_balance)], ["Cash in hand", null, rs(BS.cash_in_hand)], ["Total assets", null, rs(BS.total_assets)],
+  ]) : null;
+  const TX = r.tax || {};
+  const tax = list([
+    ["Tax on total income", null, rs(TX.tax_on_total_income ?? TX.net_tax_payable), { empty: "Not printed" }],
+    ["Rebate u/s 87A", null, rs(TX.rebate_87a), { empty: "–" }],
+    ["Income tax after rebate", "tax_after_rebate", rs(v("tax_after_rebate")), { empty: "Not printed", ...ok("tax_after_rebate_adds_up", "Tax minus rebate") }],
+    ["Late filing fee (234F)", "late_filing_fee", rs(v("late_filing_fee")), { empty: "Not printed" }],
+    ["TDS / taxes paid", null, rs(TX.total_taxes_paid ?? TX.tds), { empty: "–" }],
+    ...(TX.itr_u_tax_paid_140b != null ? [["Tax paid with the updated return", null, rs(TX.itr_u_tax_paid_140b)]] : []),
+    ["Outstanding tax due", "outstanding_tax_due", rs(v("outstanding_tax_due")), { bad: (v("outstanding_tax_due") || 0) > 0 }],
+    ...(v("refund_due") ? [["Refund due", "refund_due", rs(v("refund_due"))]] : []),
+  ]);
+  const F16 = r.form16 || {};
+  const f16 = Object.keys(F16).length ? list([
+    ["Employer", null, F16.employer], ["Employer TAN", null, F16.employer_tan],
+    ["Period", null, F16.period_from ? `${fmtDate(F16.period_from)} to ${fmtDate(F16.period_to)}` : null],
+    ["Salary paid", null, rs(F16.salary_paid ?? F16.salary_17_1)], ["Tax deducted (TDS)", null, rs(F16.tax_deducted ?? F16.net_tax_payable)],
+  ]) : null;
+  const CH = r.challan || {};
+  const ch = Object.keys(CH).length ? list([["Tax paid", null, rs(CH.amount)], ["Paid on", null, fmtDate(CH.date_of_deposit)],
+                                             ["Type", null, CH.tax_type], ["CIN", null, CH.cin, { copy: true }]]) : null;
+  const banks = (r.bank_accounts || []).length ? el("div", { class: "tablewrap" }, el("table", {},
+    el("thead", {}, el("tr", {}, ...["Bank", "IFSC", "Account", "Type"].map(h => el("th", { text: h })))),
+    el("tbody", {}, ...r.bank_accounts.map(b => el("tr", {}, el("td", { text: b.bank }), el("td", { text: b.ifsc }),
+      el("td", { text: b.account_number }), el("td", { text: b.type })))))) : null;
+  const fl = el("ul", { class: "flaglist" });
+  (r.flags || []).forEach(f => fl.append(el("li", { class: f.level }, el("b", {}, icon("alert"), f.level === "high" ? "High" : f.level === "medium" ? "Check" : "Note"), " ", f.text)));
+  if (!(r.flags || []).length) fl.append(el("li", { class: "low" }, "Nothing unusual: filed on time, figures add up, no tax due."));
+
+  frame(data, {
+    title: "Income tax return", meta, labels, badKeys: ["taxable_total_income", "pan"].filter(k => k in reasons),
+    sections: [figs, group("Points for the loan officer", fl), group("Return", ret), group("Income", income),
+               biz ? group("Business (Schedule BP)", biz) : null, bsl ? group("Business balance sheet (31 March)", bsl) : null,
+               group("Tax", tax), f16 ? group("Form 16 (from the employer)", f16) : null, ch ? group("Tax payment challan", ch) : null,
+               group("Taxpayer", who), banks ? group("Bank accounts declared in the return", banks,
+                 el("p", { class: "hint", text: "Match these with the bank statement the applicant gave." })) : null],
+  });
+}
 
 /* ---------- education-loan sanction letter ---------- */
 const inr = n => blank(n) ? null : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n);

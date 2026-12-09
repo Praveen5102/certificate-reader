@@ -257,8 +257,8 @@ CATEGORIES: list[tuple[str, str, str]] = [
     ("Bounce / return charges", "any", r"RTNCHG|RETURN|BOUNCE|INSUFF|DISHON|\bRTN\b|ECS\s*RTN|ACH\s*RTN"),
     ("Gambling / betting", "debit", r"DREAM\s*11|\bMPL\b|RUMMY|POKER|\bBET|1XBET|STAKE\.|PARIMATCH|WINZO|MY11CIRCLE|JUNGLEE"),
     ("Salary", "credit", r"SALARY|\bSAL\b|SAL\s*CR|PAYROLL|\bSAL/"),
-    ("Interest", "credit", r"INT\.?\s*PD|INTEREST|\bINT\s*CR"),
-    ("Refund", "credit", r"REFUND|REVERSAL|CASHBACK"),
+    ("Interest", "credit", r"INT\.?\s*PD|INTEREST|\bINT\s*CR|\bSBINT\b|\bINT\s*FOR\s*THE\s*PERIOD"),
+    ("Refund", "credit", r"REFUND|REVERSAL|CASHBACK|\bREV\s*:"),
     ("Cash deposit", "credit", r"\bCDM\b|CASH\s*DEP|BY\s*CASH|ATM\s*DEPOSIT|CASH\s*DEPOSIT"),
     ("Credit card", "debit", r"CREDIT\s*CARD|\bCC\s*PAY|\bCRED\b|CARD\s*BILL|BILLDESK.*CARD|\bSLICE\b|ONECARD|UNI\s*CARD"),
     ("Insurance", "debit", r"\bLIC\b(?!\s*HOUSING)|INSURANCE|PREMIUM|HDFC\s*LIFE|SBI\s*LIFE|STAR\s*HEALTH|POLICY\s*BAZ|ICICI\s*PRU"),
@@ -282,7 +282,7 @@ CATEGORIES: list[tuple[str, str, str]] = [
 def categorise(t: dict, holder_words: set[str]) -> str:
     d = t["description"].upper()
     words = set(re.findall(r"[A-Z]{3,}", d))
-    if holder_words and len(words & holder_words) >= min(2, len(holder_words)) and re.search(r"NEFT|IMPS|RTGS|TRANSFER|UPI|NEFTO", d):
+    if holder_words and len(words & holder_words) >= min(2, len(holder_words)) and re.search(r"NEFT|IMPS|RTGS|TRANSFER|UPI|NEFTO|\bTFR\b", d):
         return "Self transfer"
     for cat, side, pat in CATEGORIES:
         if side != "any" and side != t["type"]:
@@ -503,6 +503,203 @@ def income_sources(txns: list[dict]) -> list[dict]:
     return sorted(out, key=lambda x: -x["monthly_amount"] * x["months"])
 
 
+# ------------------------------------------------------------------ credits: salary / business / third party
+CREDIT_TYPES = ["Salary", "Business", "Third party", "Employer (not salary)", "Loan disbursal",
+                "PF / insurance / pension / govt", "Cash deposit", "Self transfer", "Refund / interest"]
+_BANK_NAME = re.compile(r"\b[A-Z]+\s+BANK(\s+(LIMITED|LTD))?\b|\bBANK\s+OF\s+[A-Z]+", re.I)
+_ORG = re.compile(r"\bLTD\b|LIMITED|\bPVT\b|PRIVATE|\bLLP\b|\bM/?S\b|TRADER|TRADING|ENTERPRISE|AGENC|INDUSTR|CORPORATION|"
+                  r"\bCORP\b|COMPANY|\bCO\b\.?|SOLUTION|SERVICES|TECHNOLOG|SYSTEMS|INFOTECH|EXPORT|IMPORT|STORES|"
+                  r"CONSTRUCTION|BUILDERS|ASSOCIATES|&\s*SONS|\bFIRM\b|LOGISTICS|PHARMA|MOTORS|ELECTRICALS|TEXTILES|"
+                  r"HOSPITAL|CLINIC|FOUNDATION|TRUST\b|SOCIETY", re.I)
+_EMPLOYER_WORDS = re.compile(r"EMPLOYEE|DIRECTOR|OFFICER|COMMISSIONER|TREASURY|GOVT|GOVERNMENT|DEPARTMENT|\bDEPT\b|"
+                             r"MUNICIPAL|UNIVERSITY|COLLEGE|SCHOOL|PAYROLL", re.I)
+_MERCHANT = re.compile(r"SETTL|RAZORPAY|\bPAYU\b|CASHFREE|BHARATPE|PINE\s*LABS|MSWIPE|EZETAP|MERCHANT|\bMER\b|VYAPAR|"
+                       r"INSTAMOJO|CCAVENUE|\bCMS\b|POS\s*SET|PAYTM\s*PAY|SWIGGY|ZOMATO|AMAZON\s*SELLER|FLIPKART\s*SELLER|"
+                       r"\bGST\b|INVOICE|\bBILL\s*NO|CHQ\s*DEP|CLEARING|\bCLG\b|\bINWARD\s*CHQ", re.I)
+_PF_GOVT = re.compile(r"\bPF\b|PROVIDENT|EPFO|\bGPF\b|CLAIM|PENSION|\bLIC\b|INSURANCE|MATURITY|DIVIDEND|"
+                      r"PAY\s*AND\s*ACCOUNTS|SUBSIDY|SCHOLARSHIP|\bDBT\b|PM\s*KISAN", re.I)
+_LOAN_CR = re.compile(r"LOAN|DISB|EARLYSAL|ESLOAN", re.I)
+_SAL_STRIP = re.compile(r"\b(SALARY|SAL|FOR|THE|MONTH|CREDIT|OF|JAN\w*|FEB\w*|MAR\w*|APR\w*|MAY|JUNE?|JULY?|AUG\w*|"
+                        r"SEP\w*|OCT\w*|NOV\w*|DEC\w*)\b")
+
+
+_CHANNEL = re.compile(r"^(UPI|CR|DR|P2A|P2M|IMPS|NEFT|RTGS|MOB|TPFT|MRT|INET|ACH|NACH|CMS|BY|TO|TRANSFER|PAYMENT|PAY|"
+                      r"PAID|URGENT|ATTN|FRACCT|IMPS TRANS|UPI TRANS|[A-Z]{4}|[A-Z]{4}0[A-Z0-9]{6}|[A-Z]+-IMPS-CR|INET-IMPS-CR|"
+                      r"MOB-IMPS-CR|NEFT CR)$")
+
+
+def _payer(desc: str) -> str:
+    """Who sent a credit: the name segment of a UPI / IMPS / NEFT narration, or the PhonePe 'Received from' name."""
+    d = re.sub(r"[\ufffe\ufeff]", "-", desc.upper())
+    name = None
+    m = re.search(r"RECEIVED FROM (.+?) (?:CREDIT|TRANSACTION|UTR)\b", d) or re.search(r"\bOF\s+(?:MR|MRS|MS|SMT)\.?\s+(.+?)\s+AT\s+\d", d) \
+        or re.search(r"NEFT CR-\w+-\s*\w+-([A-Z][A-Z .]+?)(?:-|/|$)", d) or re.search(r"FUNDS TRANSFER .*? - ([A-Z][A-Z .]+)$", d)
+    if m:
+        name = m.group(1)
+    elif re.search(r"[/*]", d):
+        d2 = re.sub(r"^DEP TFR\s+", "", d)
+        d2 = re.sub(r"\s+\d{8,}\s+AT\s+\d{4,}.*$|\s+AT\s+\d{4,}\b.*$", "", d2)
+        for seg in re.split(r"[/*]", d2):
+            seg = re.sub(r"^[A-Z]{3}-XX\d+-\s*", "", seg.strip(" -.:"))
+            if (len(re.findall(r"[A-Z]", seg)) >= 3 and len(re.findall(r"\d", seg)) <= 2
+                    and not _CHANNEL.match(seg) and not re.match(r"^(PAYM\w*|PAY TO|PAID VIA|BENE|UPI)\b", seg)):
+                name = seg
+                break
+    if name:
+        name = re.sub(r"^(MR|MRS|MS|SMT|SHRI|M/S)\.?\s+", "", name.strip())
+        name = re.sub(r"\s+(LIMITED|LTD|PVT|PRIVATE)\b.*$", r" \1", name)
+        name = re.sub(r"[^A-Z0-9 &.]", " ", name)
+        name = re.sub(r"\s+", " ", name).strip(" .")
+        if len(re.findall(r"[A-Z]", name)) >= 3:
+            return name.title()[:40]
+    d = re.sub(r"\s+\d{8,}\s+AT\s+\d{4,}.*$|\s+AT\s+\d{4,}\b.*$", "", d)     # "... AT 12345 <branch>" is the branch
+    return _key(_SAL_STRIP.sub(" ", d)).title() or "Unknown"
+
+
+def _credit_type(t: dict, employer_words: set[str]) -> str:
+    cat, d = t["category"], t["description"].upper()
+    if cat == "Salary":
+        return "Salary"
+    if cat == "Self transfer":
+        return "Self transfer"
+    if cat == "Cash deposit":
+        return "Cash deposit"
+    if cat in ("Refund", "Interest", "Bounce / return charges"):
+        return "Refund / interest"
+    words = {w for w in re.findall(r"[A-Z]{4,}", d)}
+    if employer_words and words & employer_words:
+        return "Employer (not salary)"
+    nbfc = any(re.search(pat, d) for pat, _n, ty in _LENDERS if ty)
+    if t["amount"] >= 10_000 and (nbfc or _LOAN_CR.search(d)):
+        return "Loan disbursal"
+    if nbfc:
+        return "Refund / interest"                    # small credit back from a lender: refund / excess paid
+    if _PF_GOVT.search(d):
+        return "PF / insurance / pension / govt"
+    if cat == "Regular income" and _EMPLOYER_WORDS.search(d):
+        return "Salary"
+    if _MERCHANT.search(d) or _ORG.search(_BANK_NAME.sub(" ", d)):
+        return "Business"
+    return "Third party"
+
+
+_NOT_EMPLOYER = {"SAVINGS", "ACCOUNT", "DATE", "TRANSACTION", "REMARKS", "AMOUNT", "BALANCE", "PAYROLL", "INWARD",
+                 "PAYMENTS", "NOTES", "TIME", "UNKNOWN", "LIMITED", "PRIVATE", "BANK", "INDIA", "CITI", "STATE"}
+
+
+def credit_analysis(txns: list[dict], full_months: list[str]) -> dict[str, Any]:
+    """Tag every credit and summarise salary, business and third-party money coming in."""
+    sal = [t for t in txns if t["type"] == "credit" and t["category"] == "Salary"]
+    employer_words = {w for t in sal for w in re.findall(r"[A-Z]{4,}", _payer(t["description"]).upper())} - _NOT_EMPLOYER
+    for t in txns:
+        if t["type"] == "credit":
+            t["credit_type"] = _credit_type(t, employer_words)
+    cr = [t for t in txns if t["type"] == "credit"]
+    n = max(1, len(full_months))
+    in_full = lambda t: t["date"][:7] in full_months if full_months else True
+    total_in = sum(t["amount"] for t in cr) or 1
+    by_type = {}
+    for ct in CREDIT_TYPES:
+        ts = [t for t in cr if t["credit_type"] == ct]
+        if ts:
+            by_type[ct] = {"count": len(ts), "total": round(sum(t["amount"] for t in ts), 2),
+                           "monthly_avg": round(sum(t["amount"] for t in ts if in_full(t)) / n, 2),
+                           "share_percent": round(100 * sum(t["amount"] for t in ts) / total_in, 1)}
+
+    salary = [t for t in cr if t["credit_type"] == "Salary"]
+    per_month = defaultdict(float)
+    for t in salary:
+        per_month[t["date"][:7]] += t["amount"]
+    amounts = [per_month[m] for m in sorted(per_month)]
+    salary_info = {
+        "credits": [{"date": t["date"], "amount": t["amount"], "from": _payer(t["description"])} for t in salary],
+        "employer": next((k for k, _ in Counter(_payer(t["description"]) for t in salary).most_common()
+                          if k != "Unknown" and not set(k.upper().split()) & _NOT_EMPLOYER), "Not named") if salary else None,
+        "months_received": len(per_month),
+        "months_missing": [m for m in full_months if m not in per_month],
+        "monthly_avg": round(sum(per_month[m] for m in full_months if m in per_month) / n, 2) if salary else 0,
+        "lowest": round(min(amounts), 2) if amounts else None, "highest": round(max(amounts), 2) if amounts else None,
+        "latest": round(amounts[-1], 2) if amounts else None,
+        "usual_day": Counter(int(t["date"][8:]) for t in salary).most_common(1)[0][0] if salary else None,
+    }
+    if amounts and len(amounts) >= 2 and salary_info["highest"]:
+        salary_info["variation_percent"] = round(100 * (max(amounts) - min(amounts)) / max(amounts), 1)
+
+    def payers(ct: str) -> list[dict]:
+        g = defaultdict(list)
+        for t in cr:
+            if t["credit_type"] == ct:
+                g[_payer(t["description"])].append(t)
+        out = [{"from": k, "total": round(sum(t["amount"] for t in ts), 2), "count": len(ts),
+                "months": len({t["date"][:7] for t in ts}), "largest": max(t["amount"] for t in ts),
+                "last_date": max(t["date"] for t in ts)} for k, ts in g.items()]
+        for o in out:
+            o["regular"] = o["months"] >= 3
+        return sorted(out, key=lambda o: -o["total"])
+
+    third = [t for t in cr if t["credit_type"] == "Third party"]
+    tp_months = defaultdict(set)
+    for t in third:
+        tp_months[t["date"][:7]].add(_payer(t["description"]))
+    payers_pm = round(sum(len(tp_months[m]) for m in full_months) / n, 1) if full_months else len({_payer(t["description"]) for t in third})
+    biz = [t for t in cr if t["credit_type"] == "Business"]
+    return {
+        "by_type": by_type,
+        "salary": salary_info,
+        "business": {"count": len(biz), "total": round(sum(t["amount"] for t in biz), 2),
+                     "monthly_avg": by_type.get("Business", {}).get("monthly_avg", 0), "top_payers": payers("Business")[:15]},
+        "third_party": {"count": len(third), "total": round(sum(t["amount"] for t in third), 2),
+                        "monthly_avg": by_type.get("Third party", {}).get("monthly_avg", 0),
+                        "distinct_payers": len({_payer(t["description"]) for t in third}),
+                        "payers_per_month": payers_pm, "top_payers": payers("Third party")[:15]},
+        "looks_like_business_collections": bool(payers_pm >= 15 and by_type.get("Third party", {}).get("share_percent", 0) >= 50),
+        "loan_disbursals": [{"date": t["date"], "amount": t["amount"], "from": _lender(t["description"])[0]}
+                            for t in cr if t["credit_type"] == "Loan disbursal"],
+    }
+
+
+# ------------------------------------------------------------------ balances: MAB from day-end balances
+def monthly_balances(txns: list[dict]) -> dict[str, dict]:
+    """Day-end balance for every calendar day, carried forward on days with no transaction.
+    MAB = average of the day-end balances in the month; ABB = average on the 5th/10th/15th/20th/25th/last day."""
+    rows = [t for t in txns if t["balance"] is not None]
+    if len(rows) < 2:
+        return {}
+    eod = {}
+    for t in rows:
+        eod[t["date"]] = t["balance"]
+    first, last = rows[0], rows[-1]
+    sign = 1 if first["type"] == "credit" else (-1 if first["type"] == "debit" else 0)
+    start_bal = round(first["balance"] - sign * first["amount"], 2)
+    d0, d1 = dt.date.fromisoformat(first["date"]), dt.date.fromisoformat(last["date"])
+    if d0.day <= 7:                                   # the statement almost surely starts on the 1st
+        d0 = d0.replace(day=1)
+    nxt = (d1.replace(day=28) + dt.timedelta(days=4))
+    month_end = nxt - dt.timedelta(days=nxt.day)
+    if d1.day >= 24:                                  # and ends on the last day of the month
+        d1 = month_end
+    out: dict[str, dict] = {}
+    bal, day = start_bal, d0
+    while day <= d1:
+        bal = eod.get(day.isoformat(), bal)
+        m = out.setdefault(day.isoformat()[:7], {"days": 0, "sum": 0.0, "fixed": {}, "eod": []})
+        m["days"] += 1
+        m["sum"] += bal
+        m["eod"].append(bal)
+        nd = day + dt.timedelta(days=1)
+        if day.day in (5, 10, 15, 20, 25) or nd.month != day.month:
+            m["fixed"][day.day if nd.month == day.month else 31] = bal
+        day = nd
+    res = {}
+    for k, m in out.items():
+        y, mo = int(k[:4]), int(k[5:])
+        dim = ((dt.date(y + mo // 12, mo % 12 + 1, 1)) - dt.timedelta(days=1)).day
+        res[k] = {"mab": round(m["sum"] / m["days"], 2), "days_covered": m["days"], "partial": m["days"] < dim,
+                  "abb_fixed_dates": round(sum(m["fixed"].values()) / len(m["fixed"]), 2) if len(m["fixed"]) == 6 else None,
+                  "days_below_zero": sum(1 for b in m["eod"] if b < 0)}
+    return res
+
+
 # ------------------------------------------------------------------ analysis
 def analyse(txns: list[dict], holder: str = "") -> dict[str, Any]:
     holder_words = {w for w in re.findall(r"[A-Z]{3,}", holder.upper()) if w not in {"MR", "MRS", "MS", "SMT", "SHRI"}}
@@ -538,6 +735,7 @@ def analyse(txns: list[dict], holder: str = "") -> dict[str, Any]:
             m["by_category"][t["category"]] += t["amount"]
         if t["balance"] is not None:
             m["balances"].append(t["balance"])
+    mbal = monthly_balances(txns)
     month_rows = []
     for k in sorted(months):
         m = months[k]
@@ -549,6 +747,10 @@ def analyse(txns: list[dict], holder: str = "") -> dict[str, Any]:
         for f in ("credits", "debits", "income", "emi", "expenses"):
             m[f] = round(m[f], 2)
         m["left"] = round(m["income"] - m["emi"] - m["expenses"], 2)
+        mb = mbal.get(k, {})
+        m["mab"] = mb.get("mab")
+        m["abb_fixed_dates"] = mb.get("abb_fixed_dates")
+        m["mab_partial_month"] = mb.get("partial")
         month_rows.append(m)
     # averages over whole months only (drop a partial first / last month when there are enough)
     full = month_rows
@@ -560,6 +762,10 @@ def analyse(txns: list[dict], holder: str = "") -> dict[str, Any]:
     avg = lambda f: round(sum(m[f] for m in full) / n, 2)
     income, expenses, emi = avg("income"), avg("expenses"), avg("emi")
     bals = [t["balance"] for t in txns if t["balance"] is not None]
+    credits_info = credit_analysis(txns, [m["month"] for m in full])
+    mabs = [m["mab"] for m in full if m.get("mab") is not None and not m.get("mab_partial_month")] or \
+           [m["mab"] for m in month_rows if m.get("mab") is not None]
+    abbs = [m["abb_fixed_dates"] for m in full if m.get("abb_fixed_dates") is not None]
 
     flags = []
     bounces = [t for t in txns if t["category"] == "Bounce / return charges"]
@@ -593,6 +799,18 @@ def analyse(txns: list[dict], holder: str = "") -> dict[str, Any]:
     charges = [t for t in txns if t["category"] == "Bank charges" and re.search(r"MIN|NON\s*MAINT|PENALTY", t["description"], re.I)]
     if charges:
         flags.append({"level": "low", "text": f"{len(charges)} minimum-balance / penalty charges"})
+    if credits_info["loan_disbursals"]:
+        flags.append({"level": "medium", "text": f"{len(credits_info['loan_disbursals'])} loan amount(s) credited "
+                                                 "(new loan taken in this period: not income)",
+                      "items": [f"{x['date']}  +{x['amount']:,.2f}  {x['from']}" for x in credits_info["loan_disbursals"][:6]]})
+    tp = credits_info["third_party"]
+    if credits_info["looks_like_business_collections"]:
+        flags.append({"level": "low", "text": f"money comes in from about {tp['payers_per_month']:.0f} different people a month "
+                                              f"({tp['distinct_payers']} in all): looks like business / shop collections - "
+                                              "confirm the applicant's business"})
+    neg = sum(mbal[k]["days_below_zero"] for k in mbal)
+    if neg:
+        flags.append({"level": "medium", "text": f"balance was below zero (overdrawn) on {neg} day{'s' if neg > 1 else ''}"})
     # EMI obligation = the running loans' monthly EMIs (one-off part-payments and closed loans left out)
     current = [l for l in loans if l["counted"]]
     emi_now = round(sum(l["monthly_emi"] for l in current), 2) if current else emi
@@ -614,6 +832,12 @@ def analyse(txns: list[dict], holder: str = "") -> dict[str, Any]:
         "avg_monthly_credits": avg("credits"), "avg_monthly_debits": avg("debits"),
         "foir": foir,
         "avg_balance": round(sum(bals) / len(bals), 2) if bals else None,
+        "mab": round(sum(mabs) / len(mabs), 2) if mabs else None,
+        "mab_lowest_month": round(min(mabs), 2) if mabs else None,
+        "abb_fixed_dates": round(sum(abbs) / len(abbs), 2) if abbs else None,
+        "avg_monthly_salary_credits": credits_info["by_type"].get("Salary", {}).get("monthly_avg", 0),
+        "avg_monthly_business_credits": credits_info["by_type"].get("Business", {}).get("monthly_avg", 0),
+        "avg_monthly_third_party_credits": credits_info["by_type"].get("Third party", {}).get("monthly_avg", 0),
         "min_balance": min(bals) if bals else None,
         "bounces": len(bounces),
         "expense_breakdown": dict(Counter({c: round(sum(m["by_category"].get(c, 0) for m in full) / n, 2)
@@ -623,7 +847,7 @@ def analyse(txns: list[dict], holder: str = "") -> dict[str, Any]:
     levels = [f["level"] for f in flags]
     summary["risk"] = "high" if "high" in levels else ("medium" if "medium" in levels else "low")
     return {"months": month_rows, "summary": summary, "flags": flags, "loans": loans, "fixed_payments": fixed,
-            "income_sources": income_sources(txns)}
+            "income_sources": income_sources(txns), "credits": credits_info}
 
 
 def _brief(t: dict) -> str:
@@ -783,7 +1007,7 @@ def extract_statement_lines(lines: list[str], source: str) -> dict[str, Any]:
     checked = [t for t in txns if t["balance_check"] in ("ok", "mismatch")]
     ok = sum(1 for t in checked if t["balance_check"] == "ok")
     analysis = analyse(txns, acct["holder"]) if txns else {"months": [], "summary": {}, "flags": [], "loans": [],
-                                                           "fixed_payments": [], "income_sources": []}
+                                                           "fixed_payments": [], "income_sources": [], "credits": {}}
     flags = analysis["flags"]
     rec = round(100 * ok / len(checked), 1) if checked else None
     if checked and ok < len(checked):
@@ -809,6 +1033,9 @@ def extract_statement_lines(lines: list[str], source: str) -> dict[str, Any]:
                    "order": info.get("order"), "opening_balance": info.get("opening_balance")},
         "summary": analysis["summary"], "months": analysis["months"], "flags": flags,
         "loans": analysis["loans"], "fixed_payments": analysis["fixed_payments"], "income_sources": analysis["income_sources"],
+        "credits": analysis["credits"],
+        "cibil": {"score": None, "note": "A bank statement does not contain the CIBIL score. Upload the CIBIL / credit "
+                                         "bureau report to read the score."},
         "transactions": txns,
         "review": {"status": status, "fields_requiring_review": [f"flag{i}" for i in range(len(flags))],
                    "reasons": {f"flag{i}": f["text"] for i, f in enumerate(flags)}},
@@ -873,5 +1100,5 @@ def flat(result: dict) -> dict:
             "period_from": result.get("period", {}).get("from"), "period_to": result.get("period", {}).get("to"),
             **s, "months": [{k: v for k, v in m.items() if k != "by_category"} for m in result.get("months", [])],
             "loans": result.get("loans", []), "income_sources": result.get("income_sources", []),
-            "fixed_payments": result.get("fixed_payments", []),
+            "fixed_payments": result.get("fixed_payments", []), "credits": result.get("credits", {}),
             "flags": [f["text"] for f in result.get("flags", [])]}
